@@ -1,0 +1,248 @@
+// gudfood. database schema
+//
+// SQLite does not support Prisma enums, so "enum-like" columns are strings.
+// The allowed values live in src/lib/constants.ts and are enforced with Zod
+// wherever data enters the app.
+//
+// Ownership rule: every row that belongs to a user carries an indexed userId,
+// and every query in the app filters by it.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  isDemo       Boolean  @default(false) // true only for the seeded demo account
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  sessions           Session[]
+  foodItems          FoodItem[]
+  notifications      Notification[]
+  shoppingItems      ShoppingItem[]
+  consumptionRecords ConsumptionRecord[]
+  wasteRecords       WasteRecord[]
+  achievements       UserAchievement[]
+  pointsTransactions EcoPointsTransaction[]
+}
+
+// One row per signed-in browser. The cookie holds a random token; only its
+// SHA-256 hash is stored, so a leaked database cannot be used to sign in.
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model FoodItem {
+  id              String    @id @default(cuid())
+  userId          String
+  name            String
+  category        String // FRUITS | VEGETABLES | DAIRY | MEAT | GRAINS | SNACKS | BEVERAGES | OTHER
+  quantity        Float // what is left now
+  initialQuantity Float // what was bought; used to work out the price per unit
+  unit            String
+  purchaseDate    DateTime // date only, stored as UTC midnight
+  expiryDate      DateTime // date only, stored as UTC midnight
+  storageLocation String // REFRIGERATOR | FREEZER | PANTRY
+  priceInr        Float     @default(0) // estimated price paid for initialQuantity
+  notes           String?
+  status          String    @default("ACTIVE") // ACTIVE | FINISHED
+  finishedAt      DateTime?
+  deletedAt       DateTime? // "deleted" items are hidden but their history is kept
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  user               User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  notifications      Notification[]
+  consumptionRecords ConsumptionRecord[]
+  wasteRecords       WasteRecord[]
+  pointsTransactions EcoPointsTransaction[]
+
+  @@index([userId, status, expiryDate])
+  @@index([userId, category])
+}
+
+model Notification {
+  id         String    @id @default(cuid())
+  userId     String
+  foodItemId String
+  type       String // D7 | D3 | D1 | D0 | EXPIRED
+  title      String
+  message    String
+  readAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  foodItem FoodItem @relation(fields: [foodItemId], references: [id], onDelete: Cascade)
+
+  // One reminder per item per stage: this is what prevents duplicates.
+  @@unique([foodItemId, type])
+  @@index([userId, readAt])
+  @@index([userId, createdAt])
+}
+
+model ShoppingItem {
+  id               String    @id @default(cuid())
+  userId           String
+  name             String
+  quantity         Float     @default(1)
+  unit             String    @default("pcs")
+  category         String?
+  status           String    @default("PENDING") // PENDING | PURCHASED
+  source           String    @default("MANUAL") // MANUAL | SUGGESTED
+  inStockWhenAdded Boolean   @default(false) // added even though the app warned it was already in stock
+  note             String?
+  purchasedAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+}
+
+model ConsumptionRecord {
+  id                String   @id @default(cuid())
+  userId            String
+  foodItemId        String
+  quantity          Float
+  consumedOn        DateTime // date only, stored as UTC midnight
+  daysLeft          Int // days to expiry on consumedOn; negative means after expiry
+  beforeExpiry      Boolean // daysLeft >= 0
+  rescued           Boolean // eaten while Urgent (0 to 2 days left)
+  estimatedValueInr Float // quantity x price per unit, fixed when recorded
+  createdAt         DateTime @default(now())
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  foodItem FoodItem @relation(fields: [foodItemId], references: [id], onDelete: Cascade)
+
+  @@index([userId, consumedOn])
+  @@index([foodItemId])
+}
+
+model WasteRecord {
+  id                String   @id @default(cuid())
+  userId            String
+  foodItemId        String
+  quantity          Float
+  wastedOn          DateTime // date only, stored as UTC midnight
+  reason            String // EXPIRED | SPOILED | EXCESS_PURCHASE | OTHER
+  estimatedValueInr Float
+  note              String?
+  createdAt         DateTime @default(now())
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  foodItem FoodItem @relation(fields: [foodItemId], references: [id], onDelete: Cascade)
+
+  @@index([userId, wastedOn])
+  @@index([foodItemId])
+}
+
+// Recipes are shared reference data (not owned by a user), loaded from
+// prisma/data/recipes.ts by the seed script.
+model Recipe {
+  id             String   @id @default(cuid())
+  slug           String   @unique
+  title          String
+  description    String
+  imagePath      String // path under /public, for example /images/recipes/rice-kheer.jpg
+  cookingMinutes Int
+  servings       Int      @default(2)
+  isVegetarian   Boolean
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  ingredients RecipeIngredient[]
+  steps       RecipeStep[]
+}
+
+model RecipeIngredient {
+  id            String  @id @default(cuid())
+  recipeId      String
+  position      Int
+  name          String // shown to the user, for example "Milk"
+  matchKeywords String // lowercase, comma-separated words matched against inventory names
+  amount        String // free text, for example "2 cups"
+  isOptional    Boolean @default(false)
+
+  recipe Recipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+
+  @@index([recipeId])
+}
+
+model RecipeStep {
+  id       String @id @default(cuid())
+  recipeId String
+  position Int
+  text     String
+
+  recipe Recipe @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+
+  @@unique([recipeId, position])
+}
+
+// The catalogue of achievements, loaded from prisma/data/achievements.ts.
+model Achievement {
+  id          String @id @default(cuid())
+  code        String @unique // FIRST_FOOD_RESCUE | WASTE_WARRIOR | SMART_SHOPPER | FRESHNESS_CHAMPION | ZERO_WASTE_WEEK
+  title       String
+  description String
+  howToEarn   String
+  target      Int // progress needed to unlock
+  bonusPoints Int
+  icon        String // lucide icon name
+  position    Int
+
+  users UserAchievement[]
+}
+
+model UserAchievement {
+  id            String    @id @default(cuid())
+  userId        String
+  achievementId String
+  progress      Int       @default(0)
+  unlockedAt    DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, achievementId])
+}
+
+// Every award of points is one row. dedupeKey names the thing that earned the
+// points (for example "CONSUMED:<recordId>"), and the unique index means the
+// same thing can never be paid twice.
+model EcoPointsTransaction {
+  id          String   @id @default(cuid())
+  userId      String
+  points      Int
+  reason      String // ITEM_ADDED | CONSUMED_BEFORE_EXPIRY | RESCUE_BONUS | ZERO_WASTE_WEEK | ACHIEVEMENT
+  description String
+  dedupeKey   String
+  foodItemId  String?
+  createdAt   DateTime @default(now())
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  foodItem FoodItem? @relation(fields: [foodItemId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, createdAt])
+}

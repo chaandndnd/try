@@ -1,0 +1,13 @@
+# Line endings: the same on Windows, macOS and Linux.
+* text=auto eol=lf
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.webp binary
+*.ico binary
+*.woff2 binary
+
+# Left out of the zip made by "npm run package".
+.claude export-ignore
+context/team/briefs export-ignore
+context/team.md export-ignore
